@@ -23,6 +23,8 @@ API REST (cliente-servidor):
   GET  /api/mantenciones           listado de mantenciones (HU-07)
   POST /api/mantenciones           registrar mantención
   GET  /api/export.csv             exportar mediciones a CSV (HU-04)
+  GET  /api/prediccion?ventana=30  Machine Learning: tendencia y minutos hasta el umbral
+  POST /api/alertas/reconocer      {"id_medicion":"S1-M14","por":"Juan Pérez"} (trazabilidad)
   GET  /                           dashboard web
 """
 
@@ -35,6 +37,8 @@ import threading
 from datetime import datetime, timedelta
 
 from flask import Flask, Response, g, jsonify, render_template, request
+
+from prediccion import predecir
 
 try:
     import paho.mqtt.client as mqtt
@@ -87,6 +91,11 @@ def conectar():
 def init_db():
     with conectar() as con:
         con.executescript(SCHEMA)
+        # migración: columnas de reconocimiento de alertas (transversal)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(alertas)")}
+        if "reconocida_por" not in cols:
+            con.execute("ALTER TABLE alertas ADD COLUMN reconocida_por TEXT")
+            con.execute("ALTER TABLE alertas ADD COLUMN reconocida_en TEXT")
 
 
 def ahora():
@@ -263,6 +272,36 @@ def api_alertas():
     return jsonify(filas(rows))
 
 
+@app.post("/api/alertas/reconocer")
+def api_reconocer_alerta():
+    """Registra quién atendió una alerta (antes quedaba solo en el navegador)."""
+    d = request.get_json(silent=True) or {}
+    id_med = (d.get("id_medicion") or "").strip()
+    por = (d.get("por") or "").strip()
+    if not id_med or not por:
+        return jsonify(error="se requieren id_medicion y por"), 400
+    with db_lock, conectar() as con:
+        cur = con.execute(
+            "UPDATE alertas SET reconocida_por=?, reconocida_en=? "
+            "WHERE id_medicion=? AND reconocida_por IS NULL", (por, ahora(), id_med))
+    if cur.rowcount == 0:
+        return jsonify(error="alerta no encontrada o ya reconocida"), 404
+    return jsonify(id_medicion=id_med, reconocida_por=por, alertas_actualizadas=cur.rowcount)
+
+
+@app.get("/api/prediccion")
+def api_prediccion():
+    """Machine Learning: regresión lineal sobre las últimas mediciones."""
+    ventana = max(8, min(int(request.args.get("ventana", 30)), 500))
+    rows = conectar().execute(
+        "SELECT actual, nominal, umbral, recibido_en FROM mediciones ORDER BY id DESC LIMIT ?",
+        (ventana,)).fetchall()[::-1]
+    if not rows:
+        return jsonify(predecir([], 1.0, 5.0))
+    muestras = [(datetime.fromisoformat(r["recibido_en"]).timestamp(), r["actual"]) for r in rows]
+    return jsonify(predecir(muestras, rows[-1]["nominal"], rows[-1]["umbral"]))
+
+
 @app.get("/api/resumen")
 def api_resumen():
     periodo = request.args.get("periodo", "dia")
@@ -344,6 +383,10 @@ def api_export():
 
 
 init_db()
+
+# En la nube (gunicorn) el bloque __main__ no corre: START_MQTT=1 activa la suscripción
+if os.getenv("START_MQTT") == "1":
+    iniciar_mqtt()
 
 if __name__ == "__main__":
     iniciar_mqtt()

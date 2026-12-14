@@ -89,3 +89,36 @@ Ejemplo: `curl -X POST localhost:5000/api/config -H "Content-Type: application/j
 El broker público es solo para la demo (sin usuario ni TLS). En producción: broker privado
 (HiveMQ Cloud / AWS IoT Core) en puerto 8883 con TLS y credenciales/certificados por dispositivo.
 PubSubClient publica con QoS 0; la suscripción a `config` usa QoS 1.
+
+## Transversal: novedades respecto de la EV3
+
+### Machine Learning: mantención predictiva (`backend/prediccion.py`)
+Modelo de **regresión lineal** que se reentrena con las últimas mediciones (por defecto 30) y estima
+cuánto falta para que la velocidad salga de la banda permitida (nominal ± umbral). Así el operador recibe
+el aviso **antes** de la alerta, que es justo la causa raíz detectada en el 5 porqués
+("la velocidad bajó de a poco y nadie lo vio").
+
+| Campo | Significado |
+|---|---|
+| `tendencia` | BAJANDO, SUBIENDO, ESTABLE o SIN_TENDENCIA_CLARA (R² < 0,5) |
+| `minutos_hasta_umbral` | estimación del cruce del límite |
+| `riesgo` | ALTO (< 10 min o fuera de rango), MEDIO (< 60 min), BAJO |
+| `anomalia` | la última medición se aleja más de 3 desviaciones del modelo |
+
+```bash
+curl "localhost:5000/api/prediccion?ventana=30"
+```
+
+Prueba sin Wokwi: con el backend corriendo, `python simular_desgaste.py --intervalo 1`
+envía mediciones de un polín que se desgasta y muestra la predicción en cada paso.
+
+### Trazabilidad: quién atendió cada alerta
+`POST /api/alertas/reconocer` con `{"id_medicion":"S1-M14","por":"Juan Pérez"}` guarda en SQLite
+quién reconoció la alerta y cuándo (antes quedaba solo en el navegador). El panel del backend
+(`http://localhost:5000`) tiene el botón **Reconocer** en la tabla de alertas.
+
+### Backend en la nube (Render)
+`render.yaml` en la raíz del repositorio deja listo el despliegue: en render.com → New → Blueprint →
+elegir el repositorio. `START_MQTT=1` hace que el backend se suscriba al broker al arrancar con gunicorn.
+Nota: en el plan gratuito el disco es temporal (SQLite se borra al reiniciar); para producción se migra a
+una base administrada (PostgreSQL o DynamoDB).

@@ -48,13 +48,16 @@
     <form id="fCfg"><input name="nominal" type="number" step="0.01" min="0.8" max="1.2" placeholder="Nominal m/s" style="width:120px">
       <input name="umbral" type="number" step="0.5" min="0.5" max="20" placeholder="Umbral %" style="width:110px"><button>Enviar</button></form>
     <div id="cfgMsg" class="mut"></div>
+    <h2 style="margin-top:18px">Predicción (Machine Learning)</h2>
+    <table id="tPred"></table>
+    <p class="mut" style="font-size:12px">Regresión lineal sobre las últimas 30 mediciones: estima cuánto falta para salir de la banda permitida.</p>
     <h2 style="margin-top:18px">Resumen</h2>
     <form><select id="selPer"><option value="dia">Diario</option><option value="semana">Semanal</option><option value="mes">Mensual</option></select></form>
     <table id="tRes"></table>
     <p><a href="/api/export.csv">⬇ Exportar mediciones (CSV)</a></p>
   </div>
 
-  <div class="card half"><h2>Alertas recientes</h2><table id="tAl"><thead><tr><th>Hora</th><th>ID</th><th>Tipo</th><th>Vel.</th><th>Desv.</th></tr></thead><tbody></tbody></table></div>
+  <div class="card half"><h2>Alertas recientes</h2><table id="tAl"><thead><tr><th>Hora</th><th>ID</th><th>Tipo</th><th>Vel.</th><th>Desv.</th><th>Atendida por</th></tr></thead><tbody></tbody></table></div>
 
   <div class="card half"><h2>Mantenciones</h2>
     <form id="fMan"><input name="descripcion" placeholder="Descripción" required style="flex:1">
@@ -97,9 +100,25 @@ async function refrescar(){
     chart.data.datasets[3].data = med.map(m => +(m.nominal*(1-m.umbral/100)).toFixed(3));
     chart.update();
     $('#tAl tbody').innerHTML = al.map(a => `<tr><td>${hora(a.recibido_en)}</td><td>${a.id_medicion||''}</td>
-      <td class="${a.tipo==='MEDICION_INVALIDA'?'warn':'bad'}">${a.tipo}</td><td>${a.actual??'—'}</td><td>${a.desviacion!=null?a.desviacion+'%':'—'}</td></tr>`).join('');
+      <td class="${a.tipo==='MEDICION_INVALIDA'?'warn':'bad'}">${a.tipo}</td><td>${a.actual??'—'}</td><td>${a.desviacion!=null?a.desviacion+'%':'—'}</td>
+      <td>${a.reconocida_por ? `<span class="ok">${a.reconocida_por}</span>` : (a.id_medicion ? `<button onclick="reconocer('${a.id_medicion}')">Reconocer</button>` : '—')}</td></tr>`).join('');
     $('#tMan tbody').innerHTML = man.map(m => `<tr><td>${hora(m.fecha)}</td><td>${m.descripcion}</td><td>${m.responsable||''}</td></tr>`).join('');
   } catch(err) { console.error(err); }
+}
+async function prediccion(){
+  const p = await fetch('/api/prediccion?ventana=30').then(r=>r.json());
+  if (!p.listo) { $('#tPred').innerHTML = `<tr><td class="mut">${p.motivo}</td></tr>`; return; }
+  const cls = p.riesgo==='ALTO'?'bad':p.riesgo==='MEDIO'?'warn':'ok';
+  const filas = [['Tendencia', p.tendencia], ['Riesgo', `<span class="${cls}">${p.riesgo}</span>`],
+    ['Minutos hasta el umbral', p.minutos_hasta_umbral ?? '—'], ['Pendiente', p.pendiente_m_s_por_hora+' m/s por hora'],
+    ['Confianza (R²)', p.r2], ['Anomalía en la última medición', p.anomalia ? '<span class="bad">sí</span>' : 'no']];
+  $('#tPred').innerHTML = filas.map(([k,v]) => `<tr><td class="mut">${k}</td><td>${v}</td></tr>`).join('');
+}
+async function reconocer(idMed){
+  const por = prompt('¿Quién atiende la alerta ' + idMed + '?');
+  if (!por) return;
+  await fetch('/api/alertas/reconocer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id_medicion:idMed, por})});
+  refrescar();
 }
 async function resumen(){
   const r = await fetch('/api/resumen?periodo='+$('#selPer').value).then(r=>r.json());
@@ -120,7 +139,7 @@ $('#fMan').onsubmit = async ev => {
   await fetch('/api/mantenciones',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(f))});
   ev.target.reset(); refrescar();
 };
-refrescar(); resumen(); setInterval(refrescar, 3000); setInterval(resumen, 15000);
+refrescar(); resumen(); prediccion(); setInterval(refrescar, 3000); setInterval(resumen, 15000); setInterval(prediccion, 5000);
 </script>
 </body>
 </html>

@@ -1,0 +1,13 @@
+# Despliegue del backend Kairós en Render (nube). Ver ev3/README.md, sección "Transversal".
+services:
+  - type: web
+    name: kairos-backend
+    runtime: python
+    rootDir: ev3/backend
+    buildCommand: pip install -r requirements.txt gunicorn
+    startCommand: gunicorn app:app --workers 1 --bind 0.0.0.0:$PORT
+    envVars:
+      - key: START_MQTT
+        value: "1"
+      - key: MQTT_BROKER
+        value: broker.hivemq.com

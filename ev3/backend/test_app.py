@@ -66,3 +66,34 @@ def test_config_valida_rangos():
     assert cliente.post("/api/config", json={}).status_code == 400
     # sin broker en pruebas -> 503 (en producción publica en .../config)
     assert cliente.post("/api/config", json={"umbral": 8}).status_code == 503
+
+
+# ---------------- Transversal: ML y trazabilidad de alertas
+from prediccion import predecir  # noqa: E402
+
+
+def test_ml_detecta_tendencia_a_la_baja():
+    # desgaste: baja 0,002 m/s cada 5 s desde 1,00 -> cruza 0,95 cerca de la medición 25
+    muestras = [(i * 5, 1.0 - 0.002 * i) for i in range(15)]
+    p = predecir(muestras, 1.0, 5.0)
+    assert p["listo"] and p["tendencia"] == "BAJANDO"
+    assert 0 < p["minutos_hasta_umbral"] < 2 and p["riesgo"] == "ALTO"
+
+
+def test_ml_estable_y_pocas_muestras():
+    estable = [(i * 5, 1.0 + (0.001 if i % 2 else -0.001)) for i in range(20)]
+    assert predecir(estable, 1.0, 5.0)["tendencia"] == "ESTABLE"
+    assert predecir(estable[:3], 1.0, 5.0)["listo"] is False
+
+
+def test_api_prediccion_y_reconocer_alerta():
+    r = cliente.get("/api/prediccion?ventana=30").get_json()
+    assert r["modelo"] == "regresion_lineal"
+    cliente.post("/api/mediciones", json={"id": "S9-M1", "sesion": 9, "medicion": 1,
+                                          "nominal": 1.0, "actual": 0.90, "umbral": 5})
+    ok = cliente.post("/api/alertas/reconocer", json={"id_medicion": "S9-M1", "por": "Juan Pérez"})
+    assert ok.status_code == 200
+    al = [a for a in cliente.get("/api/alertas").get_json() if a["id_medicion"] == "S9-M1"][0]
+    assert al["reconocida_por"] == "Juan Pérez"
+    assert cliente.post("/api/alertas/reconocer", json={"id_medicion": "S9-M1", "por": "X"}).status_code == 404
+    assert cliente.post("/api/alertas/reconocer", json={}).status_code == 400

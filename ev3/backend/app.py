@@ -382,7 +382,62 @@ def api_export():
                     headers={"Content-Disposition": "attachment; filename=mediciones_dymcyber.csv"})
 
 
+def sembrar_demo():
+    """Carga datos de demostración si la base está vacía (SEED_DEMO=1).
+
+    En el plan gratuito de Render el disco se borra al reiniciar: así el panel
+    siempre muestra historial, alertas, mantenciones y una predicción. Las
+    mediciones sembradas quedan con origen DEMO para distinguirlas de las reales.
+    """
+    import random
+    with db_lock, conectar() as con:
+        if con.execute("SELECT COUNT(*) FROM mediciones").fetchone()[0]:
+            return
+        rnd = random.Random(14)
+        ahora_dt = datetime.now().replace(microsecond=0)
+        filas_m, filas_a = [], []
+
+        def agregar(ts, sesion, med, actual, origen="DEMO"):
+            desv = round(abs(actual - 1.0) * 100, 2)
+            estado = "NORMAL" if desv <= 5 else "ALERTA"
+            idm = f"S{sesion}-M{med}"
+            filas_m.append((idm, sesion, med, 1.0, actual, desv, 5.0, estado, origen, ts.isoformat()))
+            if estado == "ALERTA":
+                tipo = "SUBVELOCIDAD" if actual < 1.0 else "SOBREVELOCIDAD"
+                filas_a.append((idm, sesion, tipo, actual, desv, 5.0, ts.isoformat()))
+
+        # historial: 7 días, una medición cada hora, operación casi siempre normal
+        for h in range(7 * 24, 0, -1):
+            ts = ahora_dt - timedelta(hours=h, minutes=5)
+            v = round(1.0 + rnd.uniform(-0.03, 0.03), 3)
+            if h in (150, 97, 41):           # tres eventos aislados
+                v = round(rnd.choice([0.93, 1.07]), 3)
+            agregar(ts, 1 + (7 * 24 - h) // 24, h, v)
+        # desgaste reciente: 30 mediciones cada 5 s que bajan de a poco (lo ve el ML)
+        for i in range(30):
+            ts = ahora_dt - timedelta(seconds=5 * (30 - i))
+            v = round(max(0.80, 1.004 - 0.0017 * i + rnd.uniform(-0.003, 0.003)), 3)
+            agregar(ts, 9, i + 1, v)
+        con.executemany(
+            "INSERT INTO mediciones (id_medicion,sesion,medicion,nominal,actual,desviacion,"
+            "umbral,estado,origen,recibido_en) VALUES (?,?,?,?,?,?,?,?,?,?)", filas_m)
+        con.executemany(
+            "INSERT INTO alertas (id_medicion,sesion,tipo,actual,desviacion,umbral,recibido_en)"
+            " VALUES (?,?,?,?,?,?,?)", filas_a)
+        con.execute("UPDATE alertas SET reconocida_por='Juan Pérez', reconocida_en=recibido_en "
+                    "WHERE id IN (SELECT id FROM alertas ORDER BY id LIMIT 2)")
+        con.executemany("INSERT INTO mantenciones (descripcion,responsable,fecha) VALUES (?,?,?)", [
+            ("Cambio de polín tramo 3", "Juan Pérez", (ahora_dt - timedelta(days=4)).isoformat()),
+            ("Lubricación del tambor motriz", "María Soto", (ahora_dt - timedelta(days=1)).isoformat()),
+        ])
+        con.execute("INSERT INTO estados (estado,sesion,nominal,umbral,recibido_en) VALUES (?,?,?,?,?)",
+                    ("ACTIVO", 9, 1.0, 5.0, ahora_dt.isoformat()))
+    print(f"[DEMO] {len(filas_m)} mediciones y {len(filas_a)} alertas de demostración cargadas")
+
+
 init_db()
+if os.getenv("SEED_DEMO") == "1":
+    sembrar_demo()
 
 # En la nube (gunicorn) el bloque __main__ no corre: START_MQTT=1 activa la suscripción
 if os.getenv("START_MQTT") == "1":

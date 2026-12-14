@@ -97,3 +97,17 @@ def test_api_prediccion_y_reconocer_alerta():
     assert al["reconocida_por"] == "Juan Pérez"
     assert cliente.post("/api/alertas/reconocer", json={"id_medicion": "S9-M1", "por": "X"}).status_code == 404
     assert cliente.post("/api/alertas/reconocer", json={}).status_code == 400
+
+
+def test_sembrar_demo_en_base_vacia():
+    import importlib, tempfile as tf
+    os.environ["DB_PATH"] = os.path.join(tf.mkdtemp(), "demo.db")
+    backend.DB_PATH = os.environ["DB_PATH"]
+    backend.init_db()
+    backend.sembrar_demo()
+    c = backend.app.test_client()
+    assert c.get("/api/estado").get_json()["total_mediciones"] == 7 * 24 + 30
+    assert c.get("/api/prediccion?ventana=30").get_json()["tendencia"] == "BAJANDO"
+    assert c.get("/api/mantenciones").get_json()
+    backend.sembrar_demo()  # no duplica si ya hay datos
+    assert c.get("/api/estado").get_json()["total_mediciones"] == 7 * 24 + 30
